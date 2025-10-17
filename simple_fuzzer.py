@@ -71,13 +71,11 @@ class SimpleFuzzer:
             try:
                 content = f.read_text().strip()
                 if content:
-                    test_input = TestInput(
-                        content
-                    )  # init test_input object with input data, no coverage info yet
-                    # we need to run eval to get coverage info, then we can add the input to the corpus/corpus
+                    test_input = TestInput(content)
                     result = self._eval(test_input)
                     test_input.coverage = result.coverage
-                    self._add_to_corpus(test_input)
+                    if test_input.coverage:
+                        self._add_to_corpus(test_input)
             except:
                 continue
 
@@ -95,39 +93,48 @@ class SimpleFuzzer:
         If corpus is full, remove the "most redundant" test.
         TODO: We can change the pruning strategy later. Maybe redundancy is not the best metric for predicting usefulness of an input
         """
-        test_cov = test_input.coverage
-        new_lines = [line for line in test_cov if self.coverage_count[line] == 0]
-        new_coverage = len(new_lines)
-
-        if new_coverage == 0:
-            return  # This test adds nothing new
 
         if len(self.corpus) < self.corpus_size:
             self.corpus.append(test_input)
-            for line in test_cov:
+            for line in test_input.coverage:
                 self.coverage_count[line] += 1
-        else:
-            # Find the test whose removal hurts the least
+        else:  # corpus full, need to evict one test
+            # Calculate new lines this input would contribute (i.e. these not yet covered)
+            new_lines = [
+                line for line in test_input.coverage if self.coverage_count[line] == 0
+            ]
+
+            # Temporarily add the new input's coverage to get fair comparison
+            for line in test_input.coverage:
+                self.coverage_count[line] += 1
+
+            # Find the test whose removal hurts the least (with new input's coverage considered)
             min_loss = float("inf")
             min_idx = -1
 
+            # Calculate how much coverage would be lost if we removed each test
+            # (accounting for the new input's coverage contribution)
             for i, old_test in enumerate(self.corpus):
                 old_cov = old_test.coverage
+                # Count lines that would be lost (covered only by this test after adding new input)
                 loss = sum(1 for line in old_cov if self.coverage_count[line] == 1)
                 if loss < min_loss:
                     min_loss = loss
                     min_idx = i
 
-            if new_coverage > min_loss:
+            # Reverse the temporary addition
+            for line in test_input.coverage:
+                self.coverage_count[line] -= 1
+
+            # Only replace if new input provides more new lines covered than old test would lose
+            if len(new_lines) > min_loss:
                 # Remove worst test
                 for line in self.corpus[min_idx].coverage:
                     self.coverage_count[line] -= 1
-                    if self.coverage_count[line] == 0:
-                        del self.coverage_count[line]
 
                 # Add new test
                 self.corpus[min_idx] = test_input
-                for line in test_cov:
+                for line in test_input.coverage:
                     self.coverage_count[line] += 1
 
     def fuzz_loop(self):
@@ -159,7 +166,7 @@ class SimpleFuzzer:
 
             # if isInteresting(observation, observations)
             if self._is_interesting(observation):
-                # Add mutated input with its coverage to corpus
+                # Copy coverage data to the test input object
                 mutated.coverage = observation.coverage
                 self._add_to_corpus(mutated)
 
