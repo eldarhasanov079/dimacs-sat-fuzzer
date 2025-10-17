@@ -8,30 +8,9 @@ from typing import List, Set
 import random
 import subprocess
 import tempfile
+from models import TestInput, ExecutionResult
 
 INPUT_TIMEOUT = 30  # Wait a max of 30 seconds for each input to execute
-
-
-class TestInput:
-    def __init__(self, content: str, coverage: Set[str] = None):
-        self.content = content
-        self.coverage = coverage or set()
-
-
-class ExecutionResult:
-    def __init__(
-        self,
-        returncode: int,
-        stdout: str,
-        stderr: str,
-        timeout: bool,
-        coverage: Set[str],
-    ):
-        self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = stderr
-        self.timeout = timeout
-        self.coverage = coverage
 
 
 class SimpleFuzzer:
