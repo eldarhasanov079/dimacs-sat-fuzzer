@@ -48,7 +48,7 @@ class SimpleFuzzer:
         # TODO: We can modularize this and allow different corpus loading strategies based on config
         for f in self.seed_dir.glob("*.cnf"):
             try:
-                content = f.read_text().strip()
+                content = f.read_text()
                 if content:
                     test_input = TestInput(content)
                     result = self._eval(test_input)
