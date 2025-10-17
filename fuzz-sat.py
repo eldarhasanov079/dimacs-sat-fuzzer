@@ -8,7 +8,9 @@ from typing import List, Set
 import random
 import subprocess
 import tempfile
+
 from models import TestInput, ExecutionResult
+from crash_handler import CrashHandler
 
 INPUT_TIMEOUT = 30  # Wait a max of 30 seconds for each input to execute
 
@@ -17,7 +19,6 @@ class SimpleFuzzer:
     """
     :sut_path: Path to the system under test (SUT) directory
     :seed_dir: Directory containing initial seed inputs
-    :output_dir: Directory to save interesting inputs
     :seed: Random seed for reproducibility
     :corpus_size: Maximum size of the corpus; not the same as the 20 we keep for submission
     """
@@ -26,13 +27,11 @@ class SimpleFuzzer:
         self,
         sut_path: Path,
         seed_dir: Path,
-        output_dir: Path,
         seed: int,
         corpus_size: int = 100,
     ):
         self.sut_path = sut_path
         self.seed_dir = seed_dir
-        self.output_dir = output_dir
         self.corpus_size = corpus_size
 
         self.corpus: List[TestInput] = []  # corpus of interesting inputs
@@ -40,7 +39,7 @@ class SimpleFuzzer:
         self.iteration = 0
 
         random.seed(seed)
-        self.output_dir.mkdir(exist_ok=True)
+        self.crash_handler = CrashHandler()
         self._initialize_corpus()
 
     def _initialize_corpus(self):
@@ -152,7 +151,11 @@ class SimpleFuzzer:
             # run the SUT via runsat.sh to get an observation, which is an ExecutionResult
             observation: ExecutionResult = self._eval(mutated)
 
-            # if isInteresting(observation, observations)
+            # Handle crashes by saving the input that caused the crash
+            if observation.returncode != 0 and not observation.timeout:
+                self.crash_handler.handle_crash(mutated, observation)
+
+            # TODO: right now crashes are not considered interesting inputs for corpus, but AFL does that. We can change this
             if self._is_interesting(observation):
                 # Copy coverage data to the test input object
                 mutated.coverage = observation.coverage
@@ -291,9 +294,8 @@ def main():
     sut_path = Path(sys.argv[1])
     seed_dir = Path(sys.argv[2])
     seed = int(sys.argv[3])
-    output_dir = Path("fuzzed-tests")
 
-    fuzzer = SimpleFuzzer(sut_path, seed_dir, output_dir, seed)
+    fuzzer = SimpleFuzzer(sut_path, seed_dir, seed)
 
     try:
         fuzzer.fuzz_loop()
