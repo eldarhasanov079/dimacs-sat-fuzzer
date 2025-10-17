@@ -9,6 +9,8 @@ import random
 import subprocess
 import tempfile
 
+INPUT_TIMEOUT = 30  # Wait a max of 30 seconds for each input to execute
+
 
 class TestInput:
     def __init__(self, content: str, coverage: Set[str] = None):
@@ -230,6 +232,7 @@ class SimpleFuzzer:
         return TestInput("\n".join(new_lines) + "\n")
 
     # Run the SUT via runsat.sh
+    # TODO: extract eval into a TestExecutor class to reduce code size here
     def _eval(self, input: TestInput) -> ExecutionResult:
         """observation <- eval(mutated)"""
         with tempfile.NamedTemporaryFile(mode="w", suffix=".cnf", delete=False) as f:
