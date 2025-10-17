@@ -70,7 +70,7 @@ class SimpleFuzzer:
         """Add test input to corpus using a greedy coverage algorithm.
         If corpus is not full, just add it.
         If corpus is full, remove the "most redundant" test.
-        TODO: We can change the pruning strategy later. Maybe redundancy is not the best metric for predicting usefulness of an input
+        TODO: We can change the pruning strategy later
         """
 
         if len(self.corpus) < self.corpus_size:
@@ -151,17 +151,18 @@ class SimpleFuzzer:
             # run the SUT via runsat.sh to get an observation, which is an ExecutionResult
             observation: ExecutionResult = self._eval(mutated)
 
+            # TODO: right now crashes are not considered interesting inputs for corpus
+            # the current impl invokes crash-handler logic regardless and only adds inputs that expand coverage to the corpus
+            # However, AFL does that. We can change this.
+
             # Handle crashes by saving the input that caused the crash
             if observation.returncode != 0 and not observation.timeout:
                 self.crash_handler.handle_crash(mutated, observation)
 
-            # TODO: right now crashes are not considered interesting inputs for corpus, but AFL does that. We can change this
             if self._is_interesting(observation):
                 # Copy coverage data to the test input object
                 mutated.coverage = observation.coverage
                 self._add_to_corpus(mutated)
-
-                # TODO: save interesting input to output_dir (and logic for output directory eviction management)
 
     def _not_done(self) -> bool:
         return True
