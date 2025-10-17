@@ -240,11 +240,12 @@ class SimpleFuzzer:
             input_file = f.name
 
         try:
+            # Combine runsat.sh and gcov to 1 subprocess but suppress all gcov output
             result = subprocess.run(
-                ["bash", "./runsat.sh", input_file],
+                ["bash", "-c", f"./runsat.sh {input_file} && gcov *.c &>/dev/null"],
                 capture_output=True,
                 text=True,
-                timeout=5.0,
+                timeout=INPUT_TIMEOUT,
                 cwd=str(self.sut_path),
             )
 
@@ -265,21 +266,8 @@ class SimpleFuzzer:
     def _parse_coverage(self) -> Set[str]:
         """Parse gcov coverage data."""
         coverage = set()
-        gcda_files = list(self.sut_path.glob("*.gcda"))
-        if not gcda_files:
-            return coverage
 
         try:
-            # can potentially try using branch info, but need to figure out how.
-            gcov_args = ["gcov"] + [str(f) for f in gcda_files]
-            # Call gcov once for all .gcda files since subprocess overhead is high
-            subprocess.run(
-                gcov_args,
-                cwd=str(self.sut_path),
-                check=True,
-                timeout=10,
-                capture_output=False,
-            )
             for gcov_file in self.sut_path.glob("*.gcov"):
                 base_name = gcov_file.stem.replace(".c", "")
                 try:
@@ -294,7 +282,7 @@ class SimpleFuzzer:
                                         coverage.add(f"{base_name}.c:{line_num}")
                 except IOError:
                     continue
-        except subprocess.CalledProcessError:
+        except Exception:
             pass
 
         return coverage
