@@ -34,6 +34,14 @@ class ExecutionResult:
 
 
 class SimpleFuzzer:
+    """
+    :sut_path: Path to the system under test (SUT) directory
+    :seed_dir: Directory containing initial seed inputs
+    :output_dir: Directory to save interesting inputs
+    :seed: Random seed for reproducibility
+    :corpus_size: Maximum size of the corpus; not the same as the 20 we keep for submission
+    """
+
     def __init__(
         self,
         sut_path: Path,
@@ -47,7 +55,7 @@ class SimpleFuzzer:
         self.output_dir = output_dir
         self.corpus_size = corpus_size
 
-        self.corpus: List[TestInput] = []  # corpus of interesting inputs)
+        self.corpus: List[TestInput] = []  # corpus of interesting inputs
         self.coverage_count = Counter()  # Map line no. to number of tests covering it
         self.iteration = 0
 
@@ -73,7 +81,7 @@ class SimpleFuzzer:
             except:
                 continue
 
-        # If no seeds found, we can just create a minimal hardcoded one. TODO: change later
+        # If no seeds found, we create a minimal hardcoded one. TODO: change later
         if not self.corpus:
             minimal_cnf = "p cnf 2 2\n1 2 0\n-1 -2 0\n"
             test_input = TestInput(minimal_cnf)
@@ -82,7 +90,11 @@ class SimpleFuzzer:
             self._add_to_corpus(test_input)
 
     def _add_to_corpus(self, test_input: TestInput):
-        """Add test input to corpus using greedy coverage algorithm"""
+        """Add test input to corpus using a greedy coverage algorithm.
+        If corpus is not full, just add it.
+        If corpus is full, remove the "most redundant" test.
+        TODO: We can change the pruning strategy later. Maybe redundancy is not the best metric for predicting usefulness of an input
+        """
         test_cov = test_input.coverage
         new_lines = [line for line in test_cov if self.coverage_count[line] == 0]
         new_coverage = len(new_lines)
@@ -156,6 +168,7 @@ class SimpleFuzzer:
     def _not_done(self) -> bool:
         return True
 
+    # TODO: Implement selection strategy for the next candidate in the corpus for mutation
     def _choose(self) -> TestInput:
         """candidate <- choose(queue, observation)"""
         if not self.corpus:
@@ -232,39 +245,48 @@ class SimpleFuzzer:
         finally:
             Path(input_file).unlink(missing_ok=True)
 
-    # TODO: replace with gcovr library calls rather than invoking gcov via subprocess
     def _parse_coverage(self) -> Set[str]:
-        """Parse gcov coverage data"""
+        """Parse gcov coverage data."""
         coverage = set()
-        for gcda_file in self.sut_path.glob("*.gcda"):
-            try:
-                subprocess.run(
-                    ["gcov", "-b", str(gcda_file.name)],
-                    cwd=str(self.sut_path),
-                    capture_output=True,
-                    timeout=5,
-                )
+        gcda_files = list(self.sut_path.glob("*.gcda"))
+        if not gcda_files:
+            return coverage
 
-                base_name = gcda_file.stem
-                for gcov_file in self.sut_path.glob(f"{base_name}.c.gcov"):
+        try:
+            # can potentially try using branch info, but need to figure out how.
+            gcov_args = ["gcov"] + [str(f) for f in gcda_files]
+            # Call gcov once for all .gcda files since subprocess overhead is high
+            subprocess.run(
+                gcov_args,
+                cwd=str(self.sut_path),
+                check=True,
+                timeout=10,
+                capture_output=False,
+            )
+            for gcov_file in self.sut_path.glob("*.gcov"):
+                base_name = gcov_file.stem.replace(".c", "")
+                try:
                     with open(gcov_file, "r") as f:
                         for line in f:
-                            parts = line.split(":", 2)
-                            if len(parts) >= 2:
-                                exec_count = parts[0].strip()
-                                line_num = parts[1].strip()
-                                if exec_count.isdigit() and int(exec_count) > 0:
-                                    coverage.add(f"{base_name}.c:{line_num}")
-                    gcov_file.unlink(missing_ok=True)
-            except:
-                continue
+                            if ":" in line:
+                                parts = line.split(":", 2)
+                                if len(parts) >= 2:
+                                    exec_count = parts[0].strip()
+                                    if exec_count.isdigit() and int(exec_count) > 0:
+                                        line_num = parts[1].strip()
+                                        coverage.add(f"{base_name}.c:{line_num}")
+                except IOError:
+                    continue
+        except subprocess.CalledProcessError:
+            pass
+
         return coverage
 
-    # TODO: write a better algorithm for determining interestingness
     def _is_interesting(self, observation: ExecutionResult) -> bool:
-        """Check if observation adds new coverage"""
-        test_cov = observation.coverage
-        new_lines = [line for line in test_cov if self.coverage_count[line] == 0]
+        """Check if observation adds new coverage, i.e. if it otherwise expands the frontier of known coverage"""
+        new_lines = [
+            line for line in observation.coverage if self.coverage_count[line] == 0
+        ]
         return len(new_lines) > 0
 
     @property
