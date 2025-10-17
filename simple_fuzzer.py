@@ -8,6 +8,7 @@ from typing import List, Set
 import random
 import subprocess
 import tempfile
+from collections import Counter
 
 
 class TestInput:
@@ -33,15 +34,21 @@ class ExecutionResult:
 
 
 class SimpleFuzzer:
-    def __init__(self, sut_path: Path, seed_dir: Path, output_dir: Path, seed: int):
+    def __init__(
+        self,
+        sut_path: Path,
+        seed_dir: Path,
+        output_dir: Path,
+        seed: int,
+        corpus_size: int = 100,
+    ):
         self.sut_path = sut_path
         self.seed_dir = seed_dir
         self.output_dir = output_dir
+        self.corpus_size = corpus_size
 
-        self.queue: List[TestInput] = []  # corpus queue
-        self.observations: Set[str] = (
-            set()
-        )  # observed coverage, which is union of all observation.coverage seen so far
+        self.corpus: List[TestInput] = []  # corpus of interesting inputs)
+        self.coverage_count = Counter()  # Map line no. to number of tests covering it
         self.iteration = 0
 
         random.seed(seed)
@@ -56,14 +63,60 @@ class SimpleFuzzer:
             try:
                 content = f.read_text().strip()
                 if content:
-                    self.queue.append(TestInput(content))
+                    test_input = TestInput(
+                        content
+                    )  # init test_input object with input data, no coverage info yet
+                    # we need to run eval to get coverage info, then we can add the input to the corpus/corpus
+                    result = self._eval(test_input)
+                    test_input.coverage = result.coverage
+                    self._add_to_corpus(test_input)
             except:
                 continue
 
-        # If no seeds found, we can just create a minimal hardcoded one
-        if not self.queue:
+        # If no seeds found, we can just create a minimal hardcoded one. TODO: change later
+        if not self.corpus:
             minimal_cnf = "p cnf 2 2\n1 2 0\n-1 -2 0\n"
-            self.queue.append(TestInput(minimal_cnf))
+            test_input = TestInput(minimal_cnf)
+            result = self._eval(test_input)
+            test_input.coverage = result.coverage
+            self._add_to_corpus(test_input)
+
+    def _add_to_corpus(self, test_input: TestInput):
+        """Add test input to corpus using greedy coverage algorithm"""
+        test_cov = test_input.coverage
+        new_lines = [line for line in test_cov if self.coverage_count[line] == 0]
+        new_coverage = len(new_lines)
+
+        if new_coverage == 0:
+            return  # This test adds nothing new
+
+        if len(self.corpus) < self.corpus_size:
+            self.corpus.append(test_input)
+            for line in test_cov:
+                self.coverage_count[line] += 1
+        else:
+            # Find the test whose removal hurts the least
+            min_loss = float("inf")
+            min_idx = -1
+
+            for i, old_test in enumerate(self.corpus):
+                old_cov = old_test.coverage
+                loss = sum(1 for line in old_cov if self.coverage_count[line] == 1)
+                if loss < min_loss:
+                    min_loss = loss
+                    min_idx = i
+
+            if new_coverage > min_loss:
+                # Remove worst test
+                for line in self.corpus[min_idx].coverage:
+                    self.coverage_count[line] -= 1
+                    if self.coverage_count[line] == 0:
+                        del self.coverage_count[line]
+
+                # Add new test
+                self.corpus[min_idx] = test_input
+                for line in test_cov:
+                    self.coverage_count[line] += 1
 
     def fuzz_loop(self):
         """
@@ -94,12 +147,9 @@ class SimpleFuzzer:
 
             # if isInteresting(observation, observations)
             if self._is_interesting(observation):
-                # queue <- queue ∪ mutated
+                # Add mutated input with its coverage to corpus
                 mutated.coverage = observation.coverage
-                self.queue.append(mutated)
-
-                # observations <- observations ∪ observation
-                self._update_observations(observation)
+                self._add_to_corpus(mutated)
 
                 # TODO: save interesting input to output_dir (and logic for output directory eviction management)
 
@@ -108,9 +158,9 @@ class SimpleFuzzer:
 
     def _choose(self) -> TestInput:
         """candidate <- choose(queue, observation)"""
-        if not self.queue:
+        if not self.corpus:
             return None
-        return random.choice(self.queue)
+        return random.choice(self.corpus)
 
     # TODO: possibly replace this entire code chunk with a call to an external MutationStrategy class
     def _mutate(self, candidate: TestInput) -> TestInput:
@@ -212,12 +262,15 @@ class SimpleFuzzer:
 
     # TODO: write a better algorithm for determining interestingness
     def _is_interesting(self, observation: ExecutionResult) -> bool:
-        """if isInteresting(observation, observations)"""
-        return bool(observation.coverage - self.observations)
+        """Check if observation adds new coverage"""
+        test_cov = observation.coverage
+        new_lines = [line for line in test_cov if self.coverage_count[line] == 0]
+        return len(new_lines) > 0
 
-    def _update_observations(self, observation: ExecutionResult):
-        """observations <- observations ∪ observation"""
-        self.observations.update(observation.coverage)
+    @property
+    def observations(self) -> Set[str]:
+        """Get current total coverage as union of all coverage in corpus"""
+        return set(self.coverage_count.keys())
 
 
 def main():
@@ -239,7 +292,7 @@ def main():
     except KeyboardInterrupt:
         print(f"Stopped after {fuzzer.iteration} iterations")
         print(f"Coverage: {len(fuzzer.observations)} lines")
-        print(f"Queue size: {len(fuzzer.queue)}")
+        print(f"corpus size: {len(fuzzer.corpus)}")
 
 
 if __name__ == "__main__":
