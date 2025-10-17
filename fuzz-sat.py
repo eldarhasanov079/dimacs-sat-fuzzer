@@ -8,7 +8,6 @@ from typing import List, Set
 import random
 import subprocess
 import tempfile
-from collections import Counter
 
 
 class TestInput:
@@ -56,7 +55,7 @@ class SimpleFuzzer:
         self.corpus_size = corpus_size
 
         self.corpus: List[TestInput] = []  # corpus of interesting inputs
-        self.coverage_count = Counter()  # Map line no. to number of tests covering it
+        self.coverage_count = {}  # Map line no. to number of tests covering it
         self.iteration = 0
 
         random.seed(seed)
@@ -97,16 +96,18 @@ class SimpleFuzzer:
         if len(self.corpus) < self.corpus_size:
             self.corpus.append(test_input)
             for line in test_input.coverage:
-                self.coverage_count[line] += 1
+                self.coverage_count[line] = self.coverage_count.get(line, 0) + 1
         else:  # corpus full, need to evict one test
             # Calculate new lines this input would contribute (i.e. these not yet covered)
             new_lines = [
-                line for line in test_input.coverage if self.coverage_count[line] == 0
+                line
+                for line in test_input.coverage
+                if self.coverage_count.get(line, 0) == 0
             ]
 
             # Temporarily add the new input's coverage to get fair comparison
             for line in test_input.coverage:
-                self.coverage_count[line] += 1
+                self.coverage_count[line] = self.coverage_count.get(line, 0) + 1
 
             # Find the test whose removal hurts the least (with new input's coverage considered)
             min_loss = float("inf")
@@ -117,7 +118,9 @@ class SimpleFuzzer:
             for i, old_test in enumerate(self.corpus):
                 old_cov = old_test.coverage
                 # Count lines that would be lost (covered only by this test after adding new input)
-                loss = sum(1 for line in old_cov if self.coverage_count[line] == 1)
+                loss = sum(
+                    1 for line in old_cov if self.coverage_count.get(line, 0) == 1
+                )
                 if loss < min_loss:
                     min_loss = loss
                     min_idx = i
@@ -125,17 +128,21 @@ class SimpleFuzzer:
             # Reverse the temporary addition
             for line in test_input.coverage:
                 self.coverage_count[line] -= 1
+                if self.coverage_count[line] == 0:
+                    del self.coverage_count[line]
 
             # Only replace if new input provides more new lines covered than old test would lose
             if len(new_lines) > min_loss:
                 # Remove worst test
                 for line in self.corpus[min_idx].coverage:
                     self.coverage_count[line] -= 1
+                    if self.coverage_count[line] == 0:
+                        del self.coverage_count[line]
 
                 # Add new test
                 self.corpus[min_idx] = test_input
                 for line in test_input.coverage:
-                    self.coverage_count[line] += 1
+                    self.coverage_count[line] = self.coverage_count.get(line, 0) + 1
 
     def fuzz_loop(self):
         """
@@ -292,7 +299,9 @@ class SimpleFuzzer:
     def _is_interesting(self, observation: ExecutionResult) -> bool:
         """Check if observation adds new coverage, i.e. if it otherwise expands the frontier of known coverage"""
         new_lines = [
-            line for line in observation.coverage if self.coverage_count[line] == 0
+            line
+            for line in observation.coverage
+            if self.coverage_count.get(line, 0) == 0
         ]
         return len(new_lines) > 0
 
