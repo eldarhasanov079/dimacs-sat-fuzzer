@@ -25,7 +25,7 @@ class CrashHandler:
         Categorize crash based on execution result using simple string matching.
         """
         returncode = observation.returncode
-        stderr = observation.stderr.lower()
+        stderr = (observation.stderr + "\n" + observation.stdout).lower()
 
         if observation.timeout:
             return "timeout"
