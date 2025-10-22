@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Wrapper for fuzz_sat.py to match the required interface
+
+# Usage: ./fuzz-sat /path/to/SUT /path/to/inputs mode seed
+
+if [ "$#" -ne 4 ]; then
+    echo "Usage: $0 /path/to/SUT /path/to/inputs mode seed"
+    exit 1
+fi
+
+SUT="$1"
+INPUTS="$2"
+MODE="$3"   # unused for now.
+SEED="$4"
+
+# Call the Python script, passing SUT, INPUTS, MODE, and SEED
+exec python3 fuzz-sat.py "$SUT" "$INPUTS" "$MODE" "$SEED"
