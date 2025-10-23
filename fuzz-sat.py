@@ -272,7 +272,7 @@ class SimpleFuzzer:
             input_file = tmp.name
 
         try:
-            cmd = f"timeout -k 0.5 {INPUT_TIMEOUT} ./runsat.sh {input_file} && gcov *.c &>/dev/null"
+            cmd = f"timeout -k 0.5 {INPUT_TIMEOUT} ./runsat.sh {input_file} && find . -name '*.c' -o -name '*.cc' | xargs gcov &>/dev/null"
             proc = subprocess.run(
                 ["bash", "-c", cmd],
                 capture_output=True,
@@ -294,7 +294,6 @@ class SimpleFuzzer:
             # complain if this happens
             raise Exception("Internal timeout expired")
         except Exception as e:
-            self._cleanup_coverage_artifacts()  # Clean up on any error
             return ExecutionResult(-1, "", f"ERROR: {e}", False, set())
         finally:
             try:
@@ -305,7 +304,6 @@ class SimpleFuzzer:
     def _parse_coverage(self) -> Set[str]:
         """Parse gcov coverage data."""
         coverage = set()
-
         try:
             for gcov_file in self.sut_path.glob("*.gcov"):
                 base_name = gcov_file.stem
