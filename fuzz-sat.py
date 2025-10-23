@@ -3,6 +3,7 @@ Structure-aware DIMACS mutators + occasional near-valid glitches & splicing
 
 """
 
+import signal
 import random
 import subprocess
 import tempfile
@@ -36,6 +37,9 @@ class SimpleFuzzer:
         mutator: Type[MutationStrategy],
         corpus_size: int = 100,
     ):
+        self.terminate = False
+        signal.signal(signal.SIGTERM, lambda _: setattr(self, "terminate", True))
+        signal.signal(signal.SIGINT, lambda _: setattr(self, "terminate", True))
         self.sut_path = sut_path
         self.seed_dir = seed_dir
         self.corpus_size = corpus_size
@@ -143,7 +147,7 @@ class SimpleFuzzer:
                     self.coverage_count[line] = self.coverage_count.get(line, 0) + 1
 
     def fuzz_loop(self):
-        while True:
+        while not self.terminate:
             self.iteration += 1
 
             parent = self._choose()
