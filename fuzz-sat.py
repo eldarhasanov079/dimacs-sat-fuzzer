@@ -300,7 +300,7 @@ class SimpleFuzzer:
 
         try:
             for gcov_file in self.sut_path.glob("*.gcov"):
-                base_name = gcov_file.stem.replace(".c", "")
+                base_name = gcov_file.stem
                 try:
                     with open(gcov_file, "r") as f:
                         for line in f:
@@ -310,7 +310,7 @@ class SimpleFuzzer:
                                     exec_count = parts[0].strip()
                                     if exec_count.isdigit() and int(exec_count) > 0:
                                         line_num = parts[1].strip()
-                                        coverage.add(f"{base_name}.c:{line_num}")
+                                        coverage.add(f"{base_name}:{line_num}")
                 except IOError:
                     continue
         except Exception:
