@@ -3,18 +3,18 @@ Structure-aware DIMACS mutators + occasional near-valid glitches & splicing
 
 """
 
-from pathlib import Path
-from typing import List, Set, Tuple
 import random
 import subprocess
 import tempfile
+from pathlib import Path
+from typing import List, Set, Tuple
 
-from models import TestInput, ExecutionResult
 from crash_handler import CrashHandler
+from models import ExecutionResult, TestInput
 
 INPUT_TIMEOUT = 2
 
-strategy=None
+strategy = None
 
 
 class MutationStrategy:
@@ -26,25 +26,27 @@ class MutationStrategy:
         header_idx, header, clauses, comments = self._split_dimacs(lines)
 
         # we choose one from here at random
-        op = self._weighted_choice({
-            "flip_literal_sign": 0.18,
-            "insert_literal": 0.10,
-            "remove_literal": 0.09,
-            "duplicate_clause": 0.07,
-            "dedup_literals": 0.07,
-            "unit_burst": 0.09,
-            "fat_clause": 0.07,
-            "inject_tautology": 0.06,
-            "shuffle_clauses": 0.06,
-            "header_nudge": 0.05,
-            "header_glitch": 0.04,
-            "splice": 0.04,
-            "header_negative": 0.03,
-            "header_huge": 0.03,
-            "drop_terminator": 0.03,
-            "literal_zero": 0.02,
-            "empty_clause": 0.01,
-        })
+        op = self._weighted_choice(
+            {
+                "flip_literal_sign": 0.18,
+                "insert_literal": 0.10,
+                "remove_literal": 0.09,
+                "duplicate_clause": 0.07,
+                "dedup_literals": 0.07,
+                "unit_burst": 0.09,
+                "fat_clause": 0.07,
+                "inject_tautology": 0.06,
+                "shuffle_clauses": 0.06,
+                "header_nudge": 0.05,
+                "header_glitch": 0.04,
+                "splice": 0.04,
+                "header_negative": 0.03,
+                "header_huge": 0.03,
+                "drop_terminator": 0.03,
+                "literal_zero": 0.02,
+                "empty_clause": 0.01,
+            }
+        )
 
         if op == "splice" and maybe_splice_text:
             clauses = self._op_splice(clauses, maybe_splice_text)
@@ -117,18 +119,28 @@ class MutationStrategy:
             elif s.startswith("p cnf"):
                 header_idx = i
                 parts = s.split()
-                v = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else 0
-                c = int(parts[3]) if len(parts) > 3 and parts[3].lstrip("-").isdigit() else 0
+                v = (
+                    int(parts[2])
+                    if len(parts) > 2 and parts[2].lstrip("-").isdigit()
+                    else 0
+                )
+                c = (
+                    int(parts[3])
+                    if len(parts) > 3 and parts[3].lstrip("-").isdigit()
+                    else 0
+                )
                 header = (v, c)
             else:
                 clauses.append(
-                    s if s.endswith(" 0") or s.endswith("\t0") or s.endswith(" 0 ") else (s + " 0").replace(" 0 0",
-                                                                                                            " 0"))
+                    s
+                    if s.endswith(" 0") or s.endswith("\t0") or s.endswith(" 0 ")
+                    else (s + " 0").replace(" 0 0", " 0")
+                )
         return header_idx, header, clauses, comments
 
     def _format_header(self, header):
         v, c = header
-        v = max(v, 0);
+        v = max(v, 0)
         c = max(c, 0)
         return f"p cnf {v} {c}"
 
@@ -155,58 +167,67 @@ class MutationStrategy:
         return m
 
     def _op_flip_literal_sign(self, clauses: list[str]) -> list[str]:
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         lits = self._parse_clause(clauses[i])
-        if not lits: return clauses
+        if not lits:
+            return clauses
         j = self.rng.randrange(len(lits))
         lits[j] = -lits[j]
         clauses[i] = self._fmt_clause(lits)
         return clauses
 
     def _op_insert_literal(self, clauses, header):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         lits = self._parse_clause(clauses[i])
         V, _ = header
         maxv = max(V, self._max_var_in(clauses), 1)
         newv = self.rng.randint(1, max(1, min(maxv * 2, maxv + 16)))
-        if self.rng.random() < 0.5: newv = -newv
+        if self.rng.random() < 0.5:
+            newv = -newv
         lits.append(newv)
         clauses[i] = self._fmt_clause(lits)
         return clauses
 
     def _op_remove_literal(self, clauses):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         lits = self._parse_clause(clauses[i])
-        if not lits: return clauses
+        if not lits:
+            return clauses
         j = self.rng.randrange(len(lits))
         del lits[j]
         clauses[i] = self._fmt_clause(lits)
         return clauses
 
     def _op_duplicate_clause(self, clauses):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         clauses.insert(self.rng.randrange(len(clauses) + 1), clauses[i])
         return clauses
 
     def _op_dedup_literals(self, clauses):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         lits = self._parse_clause(clauses[i])
         unique = []
         seen = set()
         for lit in lits:
             if lit not in seen:
-                unique.append(lit);
+                unique.append(lit)
                 seen.add(lit)
         clauses[i] = self._fmt_clause(unique)
         return clauses
 
     def _op_unit_burst(self, clauses):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         k = max(1, len(clauses) // 10)
         idxs = self.rng.sample(range(len(clauses)), k=min(k, len(clauses)))
         for i in idxs:
@@ -216,7 +237,8 @@ class MutationStrategy:
         return clauses
 
     def _op_fat_clause(self, clauses, header):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         lits = self._parse_clause(clauses[i])
         V, _ = header
@@ -224,13 +246,15 @@ class MutationStrategy:
         target_len = min(len(lits) + self.rng.randint(5, 20), maxv + 5)
         while len(lits) < target_len:
             v = self.rng.randint(1, max(1, min(maxv * 2, maxv + 64)))
-            if self.rng.random() < 0.5: v = -v
+            if self.rng.random() < 0.5:
+                v = -v
             lits.append(v)
         clauses[i] = self._fmt_clause(lits)
         return clauses
 
     def _op_inject_tautology(self, clauses, header):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         lits = self._parse_clause(clauses[i])
         if not lits:
@@ -283,7 +307,8 @@ class MutationStrategy:
         return (V, C)
 
     def _op_drop_terminator(self, clauses):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         cl = clauses[i]
         if cl.endswith(" 0"):
@@ -293,7 +318,8 @@ class MutationStrategy:
         return clauses
 
     def _op_literal_zero(self, clauses):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         lits = self._parse_clause(clauses[i])
         lits.append(0)
@@ -301,7 +327,8 @@ class MutationStrategy:
         return clauses
 
     def _op_empty_clause(self, clauses):
-        if not clauses: return clauses
+        if not clauses:
+            return clauses
         i = self.rng.randrange(len(clauses))
         clauses[i] = "0"
         return clauses
@@ -311,6 +338,7 @@ class MutationStrategy2:
     def __init__(self, rng: random.Random):
         self.rng = rng
         self.mutation_mode_counts = {"grammar": 0, "semi": 0, "random": 0}
+
     def _choose_mode(self) -> str:
         """Choose between grammar, semi, and random mutations."""
         WEIGHT_GRAMMAR = 60
@@ -322,7 +350,8 @@ class MutationStrategy2:
 
         if pick <= WEIGHT_GRAMMAR:
             return "grammar"
-        if pick <= WEIGHT_GRAMMAR + WEIGHT_SEM           return "semi"
+        if pick <= WEIGHT_GRAMMAR + WEIGHT_SEMI:
+            return "semi"
         return "random"
 
         # ==================== DIMACS Parsing Helpers ====================
@@ -377,7 +406,9 @@ class MutationStrategy2:
         var = max(1, min(var, max_allowed))
         return sign * var
 
-    def _build_cnf(self, comments: List[str], num_vars: int, clauses: List[List[int]]) -> str:
+    def _build_cnf(
+        self, comments: List[str], num_vars: int, clauses: List[List[int]]
+    ) -> str:
         """Build a safe DIMACS string from components; removes tautologies/duplicates."""
         MAX_VAR = 999999999
         safe_max = min(num_vars, MAX_VAR)
@@ -405,9 +436,6 @@ class MutationStrategy2:
         for clause in clamped_clauses:
             lines.append(" ".join(str(l) for l in clause) + " 0")
         return "\n".join(lines) + "\n"
-
-
-
 
     # Semi-sensitive mutations
     def _mutate_semi(self, original_text: str) -> Tuple[str, str]:
@@ -462,7 +490,11 @@ class MutationStrategy2:
                 lines[header_idx] = f"p cnf {nv} {nc}"
 
         elif strat == "remove_terminators":
-            clause_idxs = [i for i, ln in enumerate(lines) if ln and not ln.strip().startswith(("c", "p"))]
+            clause_idxs = [
+                i
+                for i, ln in enumerate(lines)
+                if ln and not ln.strip().startswith(("c", "p"))
+            ]
             if clause_idxs:
                 for _ in range(random.randint(1, min(3, len(clause_idxs)))):
                     idx = random.choice(clause_idxs)
@@ -474,14 +506,22 @@ class MutationStrategy2:
                             lines[idx] = lines[idx][:-1]
 
         elif strat == "insert_extra_clause_without_header":
-            clause_line = " ".join(
-                str(random.randint(1, 20) * random.choice([-1, 1])) for _ in range(random.randint(1, 5))) + " 0"
+            clause_line = (
+                " ".join(
+                    str(random.randint(1, 20) * random.choice([-1, 1]))
+                    for _ in range(random.randint(1, 5))
+                )
+                + " 0"
+            )
             insert_at = random.randint(0, len(lines))
             lines.insert(insert_at, clause_line)
 
         elif strat == "shuffle_some_clauses":
-            clause_lines_with_idx = [(i, ln) for i, ln in enumerate(lines) if
-                                     ln and not ln.strip().startswith(("c", "p"))]
+            clause_lines_with_idx = [
+                (i, ln)
+                for i, ln in enumerate(lines)
+                if ln and not ln.strip().startswith(("c", "p"))
+            ]
             if len(clause_lines_with_idx) > 3:
                 indices = [i for i, ln in clause_lines_with_idx]
                 shuffled_lines = [ln for i, ln in clause_lines_with_idx]
@@ -502,13 +542,19 @@ class MutationStrategy2:
         # --- NEW: Corrupt header with non-int or negative values ---
         elif strat == "corrupt_header_values" and header_idx is not None:
             if random.choice([True, False]):
-                lines[header_idx] = f"p cnf {random.randint(-10, -1)} {random.randint(1, 10)}"
+                lines[header_idx] = (
+                    f"p cnf {random.randint(-10, -1)} {random.randint(1, 10)}"
+                )
             else:
                 lines[header_idx] = f"p cnf {random.randint(1, 10)} junk"
 
         # --- NEW: Split a clause across multiple lines ---
         elif strat == "split_clause_multiline":
-            clause_idxs = [i for i, ln in enumerate(lines) if ln and not ln.strip().startswith(("c", "p"))]
+            clause_idxs = [
+                i
+                for i, ln in enumerate(lines)
+                if ln and not ln.strip().startswith(("c", "p"))
+            ]
             if clause_idxs:
                 idx = random.choice(clause_idxs)
                 parts = lines[idx].split()
@@ -521,17 +567,27 @@ class MutationStrategy2:
 
         # --- NEW: Join two consecutive clauses on one line ---
         elif strat == "join_clauses_oneline":
-            clause_idxs = [i for i, ln in enumerate(lines) if ln and not ln.strip().startswith(("c", "p"))]
+            clause_idxs = [
+                i
+                for i, ln in enumerate(lines)
+                if ln and not ln.strip().startswith(("c", "p"))
+            ]
             if len(clause_idxs) > 1:
                 idx1 = random.choice(clause_idxs)
                 idx2 = idx1 + 1
-                if idx2 in range(len(lines)) and not lines[idx2].strip().startswith(("c", "p")):
+                if idx2 in range(len(lines)) and not lines[idx2].strip().startswith(
+                    ("c", "p")
+                ):
                     lines[idx1] = lines[idx1] + " " + lines[idx2]
                     del lines[idx2]
 
         # --- NEW: Comment out a clause line ---
         elif strat == "comment_out_clause":
-            clause_idxs = [i for i, ln in enumerate(lines) if i != header_idx and ln and not ln.strip().startswith("c")]
+            clause_idxs = [
+                i
+                for i, ln in enumerate(lines)
+                if i != header_idx and ln and not ln.strip().startswith("c")
+            ]
             if clause_idxs:
                 idx = random.choice(clause_idxs)
                 lines[idx] = "c " + lines[idx]
@@ -543,7 +599,11 @@ class MutationStrategy2:
     def _mutate_random(self, original_text: str) -> Tuple[str, str]:
         b = bytearray(original_text.encode("utf-8", errors="ignore"))
         strategies = [
-            "bitflip", "byte_insert", "byte_delete", "truncate_mid", "random_unicode_inject",
+            "bitflip",
+            "byte_insert",
+            "byte_delete",
+            "truncate_mid",
+            "random_unicode_inject",
             # --- New Strategies ---
             "inject_null_byte",
             "inject_control_chars",  # \n, \r, \t
@@ -575,7 +635,9 @@ class MutationStrategy2:
 
         elif strat == "random_unicode_inject":
             idx = random.randrange(len(b) + 1)
-            seq = "".join(chr(random.randint(0x20, 0x2FFF)) for _ in range(random.randint(1, 5)))
+            seq = "".join(
+                chr(random.randint(0x20, 0x2FFF)) for _ in range(random.randint(1, 5))
+            )
             seq_b = seq.encode("utf-8", errors="ignore")
             b = b[:idx] + seq_b + b[idx:]
 
@@ -595,7 +657,7 @@ class MutationStrategy2:
             max_chunk = min(50, len(b))
             chunk_len = random.randint(1, max_chunk)
             src_idx = random.randint(0, len(b) - chunk_len)
-            chunk = b[src_idx:src_idx + chunk_len]
+            chunk = b[src_idx : src_idx + chunk_len]
 
             dst_idx = random.randint(0, len(b))
             b = b[:dst_idx] + chunk + b[dst_idx:]
@@ -611,7 +673,7 @@ class MutationStrategy2:
         mutated = b.decode("utf-8", errors="ignore")
         return mutated, f"random:{strat}"
 
-    def mutate(self, candidate_text: str, maybe_splice_text) -> str:
+    def mutate(self, candidate_text: str, maybe_splice_text: str | None = None) -> str:
         """Main mutation entry point. Returns mutated CNF text."""
         # Choose mutation mode
         print("mutating")
@@ -632,10 +694,6 @@ class MutationStrategy2:
         return mutated_text
 
 
-
-
-
-
 class SimpleFuzzer:
     """
     :sut_path: Path to the system under test (SUT) directory
@@ -644,8 +702,9 @@ class SimpleFuzzer:
     :corpus_size: Maximum size of the corpus; not the same as the 20 we keep for submission
     """
 
-    def __init__(self, sut_path: Path, seed_dir: Path, seed: int, corpus_size: int = 100):
-        print("[DEBUG] Running enhanced SimpleFuzzer with MutationStrategy v2")
+    def __init__(
+        self, sut_path: Path, seed_dir: Path, seed: int, corpus_size: int = 100
+    ):
         self.sut_path = sut_path
         self.seed_dir = seed_dir
         self.corpus_size = corpus_size
@@ -658,7 +717,6 @@ class SimpleFuzzer:
         random.seed(seed)
         self.crash_handler = CrashHandler()
         self.mutator = MutationStrategy(self.rng)
-
 
         self.meta: dict[int, dict] = {}
 
@@ -700,8 +758,6 @@ class SimpleFuzzer:
                 "last_gain": float(len(ti.coverage)),
                 "score": 1.0,
             }
-
-
 
     def _add_to_corpus(self, test_input: TestInput):
         """Add test input to corpus using a greedy coverage algorithm.
@@ -759,13 +815,15 @@ class SimpleFuzzer:
             if not parent:
                 continue
 
-            mutated: TestInput= self._mutate(parent)
+            mutated: TestInput = self._mutate(parent)
             observation: ExecutionResult = self._eval(mutated)
             newcov_tag = ""
-            crash_category= None
-            is_new_crash= False
+            crash_category = None
+            is_new_crash = False
             if self._looks_like_crash(observation):
-                is_new_crash, crash_category= self.crash_handler.handle_crash(mutated, observation)
+                is_new_crash, crash_category = self.crash_handler.handle_crash(
+                    mutated, observation
+                )
 
             if is_new_crash:
                 newcov_tag = "✓ NEW_COV"
@@ -774,7 +832,9 @@ class SimpleFuzzer:
 
             status_parts = []
             if crash_category:
-                status_parts.append(f"CRASH:{crash_category}" + (" (new)" if is_new_crash else " (dup)"))
+                status_parts.append(
+                    f"CRASH:{crash_category}" + (" (new)" if is_new_crash else " (dup)")
+                )
             if observation.timeout:
                 status_parts.append("TIMEOUT")
             if newcov_tag:
@@ -786,21 +846,28 @@ class SimpleFuzzer:
             unique_types = len(self.crash_handler.crash_counts)
             print(f"[Iter {self.iteration}] {strategy} -> {' | '.join(status_parts)}")
             print(
-                f"  Stats: {total_crashes} crashes ({unique_types} types) | Coverage: {len(self.observations)} lines | Corpus: {len(self.corpus)}")
+                f"  Stats: {total_crashes} crashes ({unique_types} types) | Coverage: {len(self.observations)} lines | Corpus: {len(self.corpus)}"
+            )
 
-            #TODO Ask Eldar for clarification
-            new_lines = [line for line in observation.coverage if self.coverage_count.get(line, 0) == 0]
+            # TODO Ask Eldar for clarification
+            new_lines = [
+                line
+                for line in observation.coverage
+                if self.coverage_count.get(line, 0) == 0
+            ]
             last_gain = sum(1.0 / 1.0 for _ in new_lines)
 
-            pm = self.meta.setdefault(id(parent), {
-                "bytes": len(parent.content.encode("utf-8")),
-                "last_gain": 0.0,
-                "score": 1.0
-            })
+            pm = self.meta.setdefault(
+                id(parent),
+                {
+                    "bytes": len(parent.content.encode("utf-8")),
+                    "last_gain": 0.0,
+                    "score": 1.0,
+                },
+            )
             pm["last_gain"] = last_gain
 
-
-    #TODO Do we really need this function?
+    # TODO Do we really need this function?
     def _looks_like_crash(self, obs: ExecutionResult) -> bool:
         # if obs.timeout:
         #     return True
@@ -815,8 +882,6 @@ class SimpleFuzzer:
         #     return True
         return obs.returncode != 0 or obs.stderr
 
-
-
     # TODO: Implement selection strategy for the next candidate in the corpus for mutation
     def _choose(self) -> TestInput:
         if not self.corpus:
@@ -827,7 +892,11 @@ class SimpleFuzzer:
         for ti in self.corpus:
             m = self.meta.get(id(ti))
             if not m:
-                m = {"bytes": len(ti.content.encode("utf-8")), "last_gain": 1.0, "score": 1.0}
+                m = {
+                    "bytes": len(ti.content.encode("utf-8")),
+                    "last_gain": 1.0,
+                    "score": 1.0,
+                }
                 self.meta[id(ti)] = m
 
             # rarity weighting: lines covered with low frequency are more valuable
@@ -846,7 +915,6 @@ class SimpleFuzzer:
         chosen = self.rng.choices(self.corpus, weights=weights, k=1)[0]
         return chosen
 
-
     def _mutate(self, candidate: TestInput) -> TestInput:
         # 10% chance to splice with another random corpus member
         splice_text = None
@@ -855,7 +923,9 @@ class SimpleFuzzer:
             if other is not candidate:
                 splice_text = other.content
 
-        mutated_text = self.mutator.mutate(candidate.content, maybe_splice_text=splice_text)
+        mutated_text = self.mutator.mutate(
+            candidate.content, maybe_splice_text=splice_text
+        )
         return TestInput(mutated_text)
 
     def _eval(self, test_input: TestInput) -> ExecutionResult:
@@ -890,7 +960,6 @@ class SimpleFuzzer:
                 Path(input_file).unlink(missing_ok=True)
             except Exception:
                 pass
-
 
     def _parse_coverage(self) -> Set[str]:
         """Parse gcov coverage data."""
@@ -943,8 +1012,6 @@ def main():
     seed = int(sys.argv[3])
 
     fuzzer = SimpleFuzzer(sut_path, seed_dir, seed)
-
-
 
     try:
         fuzzer.fuzz_loop()
