@@ -4,7 +4,8 @@
 *.gcda
 *.gcno
 sat
-__pycache__/*
+__pycache__/
+.py[cod]
 
 # Fuzzer outputs
 fuzzed-tests/
