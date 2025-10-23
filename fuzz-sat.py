@@ -54,6 +54,8 @@ class SimpleFuzzer:
 
         self.meta: dict[int, dict] = {}
 
+        self.running_proc = None  # Track running subprocess
+
         self._initialize_corpus()
 
     def _termination_handler(self, signum, frame):
@@ -61,6 +63,12 @@ class SimpleFuzzer:
         print(
             f"\nTermination signal received. Stopping after iteration {self.iteration}."
         )
+        # If a subprocess is running, terminate it
+        if self.running_proc and self.running_proc.poll() is None:
+            try:
+                self.running_proc.terminate()
+            except Exception:
+                pass
 
     def _initialize_corpus(self):
         for f in self.seed_dir.glob("*.cnf"):
@@ -282,26 +290,34 @@ class SimpleFuzzer:
 
         try:
             cmd = f"timeout -k 0.5 {INPUT_TIMEOUT} ./runsat.sh {input_file} && find . -name '*.c' -o -name '*.cc' | xargs gcov &>/dev/null"
-            proc = subprocess.run(
+            # Store the running process so it can be killed on SIGTERM
+            self.running_proc = subprocess.Popen(
                 ["bash", "-c", cmd],
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=False,
-                timeout=INPUT_TIMEOUT + 1,
                 cwd=str(self.sut_path),
             )
+            try:
+                proc = self.running_proc
+                outs, errs = proc.communicate(timeout=INPUT_TIMEOUT + 1)
+                returncode = proc.returncode
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                outs, errs = proc.communicate()
+                return ExecutionResult(-1, "", "TIMEOUT", True, set())
+            finally:
+                self.running_proc = None
+
             # timeout returns 124 on SIGTERM, 137 on SIGKILL
-            if proc.returncode in (124, 137):
+            if returncode in (124, 137):
                 return ExecutionResult(-1, "", "TIMEOUT", True, set())
 
-            stdout = proc.stdout.decode(errors="ignore") if proc.stdout else ""
-            stderr = proc.stderr.decode(errors="ignore") if proc.stderr else ""
+            stdout = outs.decode(errors="ignore") if outs else ""
+            stderr = errs.decode(errors="ignore") if errs else ""
             coverage = self._parse_coverage()  # Now cleans up after itself
-            return ExecutionResult(proc.returncode, stdout, stderr, False, coverage)
+            return ExecutionResult(returncode, stdout, stderr, False, coverage)
 
-        except subprocess.TimeoutExpired:
-            # Very very unlikely to be reached due to 'timeout' command above
-            # complain if this happens
-            raise Exception("Internal timeout expired")
         except Exception as e:
             return ExecutionResult(-1, "", f"ERROR: {e}", False, set())
         finally:
@@ -367,10 +383,7 @@ def main():
         print(f"Stopped after {fuzzer.iteration} iterations")
         print(f"Coverage: {len(fuzzer.observations)} lines")
         print(f"corpus size: {len(fuzzer.corpus)}")
-
-    import time
-
-    time.sleep(INPUT_TIMEOUT + 0.5)  # let process finish
+    # Remove sleep; cleanup is handled by signal and process management
 
 
 if __name__ == "__main__":
