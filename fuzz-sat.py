@@ -129,6 +129,10 @@ class SimpleFuzzer:
                     del self.coverage_count[line]
 
             if len(new_lines) > min_loss:
+                old_id = id(self.corpus[min_idx])
+                if old_id in self.meta:
+                    del self.meta[old_id]
+
                 for line in self.corpus[min_idx].coverage:
                     self.coverage_count[line] -= 1
                     if self.coverage_count[line] == 0:
@@ -268,14 +272,17 @@ class SimpleFuzzer:
             input_file = tmp.name
 
         try:
-            cmd = f"./runsat.sh {input_file} && gcov *.c &>/dev/null"
+            cmd = f"timeout -k 0.5 {INPUT_TIMEOUT} ./runsat.sh {input_file} && gcov *.c &>/dev/null"
             proc = subprocess.run(
                 ["bash", "-c", cmd],
                 capture_output=True,
                 text=False,
-                timeout=INPUT_TIMEOUT,
+                timeout=INPUT_TIMEOUT + 1,
                 cwd=str(self.sut_path),
             )
+            # timeout returns 124 on SIGTERM, 137 on SIGKILL
+            if proc.returncode in (124, 137):
+                return ExecutionResult(-1, "", "TIMEOUT", True, set())
 
             stdout = proc.stdout.decode(errors="ignore") if proc.stdout else ""
             stderr = proc.stderr.decode(errors="ignore") if proc.stderr else ""
@@ -283,8 +290,9 @@ class SimpleFuzzer:
             return ExecutionResult(proc.returncode, stdout, stderr, False, coverage)
 
         except subprocess.TimeoutExpired:
-            # self._cleanup_coverage_artifacts()  # Clean up on timeout
-            return ExecutionResult(-1, "", "TIMEOUT", True, set())
+            # Very very unlikely to be reached due to 'timeout' command above
+            # complain if this happens
+            raise Exception("Internal timeout expired")
         except Exception as e:
             self._cleanup_coverage_artifacts()  # Clean up on any error
             return ExecutionResult(-1, "", f"ERROR: {e}", False, set())
