@@ -38,8 +38,7 @@ class SimpleFuzzer:
         corpus_size: int = 100,
     ):
         self.terminate = False
-        signal.signal(signal.SIGTERM, lambda _: setattr(self, "terminate", True))
-        signal.signal(signal.SIGINT, lambda _: setattr(self, "terminate", True))
+        signal.signal(signal.SIGTERM, self._termination_handler)
         self.sut_path = sut_path
         self.seed_dir = seed_dir
         self.corpus_size = corpus_size
@@ -56,6 +55,12 @@ class SimpleFuzzer:
         self.meta: dict[int, dict] = {}
 
         self._initialize_corpus()
+
+    def _termination_handler(self, signum, frame):
+        self.terminate = True
+        print(
+            f"\nTermination signal received. Stopping after iteration {self.iteration}."
+        )
 
     def _initialize_corpus(self):
         for f in self.seed_dir.glob("*.cnf"):
@@ -362,6 +367,10 @@ def main():
         print(f"Stopped after {fuzzer.iteration} iterations")
         print(f"Coverage: {len(fuzzer.observations)} lines")
         print(f"corpus size: {len(fuzzer.corpus)}")
+
+    import time
+
+    time.sleep(INPUT_TIMEOUT + 0.5)  # let process finish
 
 
 if __name__ == "__main__":
