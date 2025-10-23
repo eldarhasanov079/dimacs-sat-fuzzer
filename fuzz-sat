@@ -3,15 +3,16 @@
 
 # Usage: ./fuzz-sat /path/to/SUT /path/to/inputs mode seed
 
-if [ "$#" -ne 4 ]; then
-    echo "Usage: $0 /path/to/SUT /path/to/inputs mode seed"
+echo "Fuzz-sat received arguments: $@"
+
+if [ "$#" -ne 3 ]; then
+    echo "Usage: $0 /path/to/SUT /path/to/inputs seed"
     exit 1
 fi
 
 SUT="$1"
 INPUTS="$2"
-MODE="$3"   # unused for now.
-SEED="$4"
+SEED="$3"
 
-# Call the Python script, passing SUT, INPUTS, MODE, and SEED
-exec python3 fuzz-sat.py "$SUT" "$INPUTS" "$MODE" "$SEED"
+# Call the Python script, passing SUT, INPUTS and SEED
+exec python3 fuzz-sat.py "$SUT" "$INPUTS" "$SEED"
