@@ -160,7 +160,7 @@ class SimpleFuzzer:
                     mutated, observation
                 )
 
-            if is_new_crash:
+            if is_new_crash and not observation.timeout:
                 newcov_tag = "✓ NEW_COV"
                 mutated.coverage = observation.coverage
                 self._add_to_corpus(mutated)
@@ -206,8 +206,8 @@ class SimpleFuzzer:
 
     # TODO Do we really need this function?
     def _looks_like_crash(self, obs: ExecutionResult) -> bool:
-        # if obs.timeout:
-        #     return True
+        if obs.timeout:
+            return True
         # t = (obs.stderr + "\n" + obs.stdout).lower()
         # if "addresssanitizer" in t or "asan" in t:
         #     return True
