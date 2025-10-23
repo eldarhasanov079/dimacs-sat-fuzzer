@@ -1,6 +1,10 @@
 from pathlib import Path
 import shutil
-from models import TestInput, ExecutionResult
+import json
+import hashlib
+import re
+from datetime import datetime
+from typing import Set
 
 MAX_ERRORS_PER_CATEGORY = 20
 
@@ -19,21 +23,71 @@ class CrashHandler:
         self.crash_dir.mkdir(exist_ok=True)
         self.crash_counts = {}  # Track count per category
         self.max_errors_per_category = MAX_ERRORS_PER_CATEGORY
+        self.seen_fingerprints: Set[str] = set()
 
-    def _categorize_crash(self, observation: ExecutionResult) -> str:
+    def _normalize_sanitizer_output(self, text: str) -> str:
         """
-        Categorize crash based on execution result using simple string matching.
+        Replace any run-time specific values(memory adresses, thread IDs, etc. with default values)
         """
-        returncode = observation.returncode
-        stderr = (observation.stderr + "\n" + observation.stdout).lower()
+        if not text:
+            return ""
 
-        if observation.timeout:
+        # Remove hex addresses (0x.....)
+        normalized = re.sub(r'0x[0-9a-fA-F]+', '0xADDR', text)
+
+        # Remove memory addresses in different formats
+        normalized = re.sub(r'\b[0-9a-fA-F]{8,16}\b', 'ADDR', normalized)
+
+        # Remove thread IDs
+        normalized = re.sub(r'T\d+', 'T#', normalized)
+        normalized = re.sub(r'thread \d+', 'thread #', normalized, flags=re.IGNORECASE)
+
+        # Remove ASan process IDs (==6654==)
+        normalized = re.sub(r'==\d+==', '==PID==', normalized)
+        # Remove PID
+        normalized = re.sub(r'pid \d+', 'pid #', normalized, flags=re.IGNORECASE)
+        normalized = re.sub(r'process \d+', 'process #', normalized, flags=re.IGNORECASE)
+
+        # Remove specific byte sizes that vary
+        normalized = re.sub(r'\b\d+ byte(s)?\b', 'N bytes', normalized)
+
+        # Remove allocation/deallocation addresses
+        normalized = re.sub(r'allocated by thread T\d+ here:', 'allocated by thread T# here:', normalized)
+        normalized = re.sub(r'freed by thread T\d+ here:', 'freed by thread T# here:', normalized)
+
+        # Remove stack frame numbers
+        normalized = re.sub(r'#\d+\s+0x[0-9a-fA-F]+', '#N 0xADDR', normalized)
+
+        # Keep only the first few lines of stack traces for signature
+        lines = normalized.splitlines()
+        signature_lines = []
+        stack_depth = 0
+        for line in lines:
+            # Include error messages and first few stack frames
+            if any(kw in line.lower() for kw in ['error', 'overflow', 'sanitizer', 'violation', 'free', 'alloc']):
+                signature_lines.append(line)
+            elif '#N' in line and stack_depth < 5:  # Keep first 5 stack frames
+                signature_lines.append(line)
+                stack_depth += 1
+
+        return '\n'.join(signature_lines)
+
+    def _categorize_crash(self, observation) -> str:
+        """
+        Categorize crash based on execution result using inclusive string matching.
+        Returns a short category string.
+        """
+        returncode = getattr(observation, "returncode", None)
+        stderr = getattr(observation, "stderr", "") or ""
+        s = stderr.lower()
+
+        if getattr(observation, "timeout", False):
             return "timeout"
 
         # https://github.com/llvm/llvm-project/blob/main/compiler-rt/lib/asan/asan_errors.h
         # https://learn.microsoft.com/en-us/cpp/sanitizers/asan-error-examples?view=msvc-170
         # seems like its pretty hard to find all possible ASan/UBSan errors, not sure if you can find more
-        if "addresssanitizer" in stderr or "asan" in stderr:
+        if "addresssanitizer" in stderr or "asan" in stderr or "address sanitizer" in stderr:
             # AddressSanitizer specific errors
             if "allocation-size-too-big" in stderr:
                 return "asan_alloc_too_big"
@@ -90,7 +144,7 @@ class CrashHandler:
                 return "ubsan_implicit_unsigned_trunc"
             elif "implicit-signed-integer-truncation" in stderr:
                 return "ubsan_implicit_signed_trunc"
-            elif "implicit-integer-sign-change" in stderr:
+            elif "implicit-integer-sign-change.py" in stderr:
                 return "ubsan_implicit_sign_change"
             elif "integer-divide-by-zero" in stderr or "division by zero" in stderr:
                 return "ubsan_div_by_zero"
@@ -159,14 +213,25 @@ class CrashHandler:
                 print("UBSanitizer error not categorized!")
                 return "ubsan_other"
 
-        # Non-sanitizer crashes
-        if "segmentation fault" in stderr or "segfault" in stderr:
-            return "segfault_no_sanitizer"
-        elif "assertion" in stderr or "assert" in stderr:
-            return "assertion"
-        elif "abort" in stderr:
-            return "abort_no_sanitizer"
+        # Memory / Thread sanitizers
+        if "msan" in s or "memorysanitizer" in s or "memory sanitizer" in s:
+            print("memory sanitizer error")
+            return "msan"
+        if "tsan" in s or "threadsanitizer" in s or "thread sanitizer" in s:
+            print("thread sanitizer error")
+            return "tsan"
 
+        # Non-sanitizer crashes
+        if "segmentation fault" in s or "segfault" in s:
+            return "segfault_no_sanitizer"
+        if "stack overflow" in s:
+            return "stack_overflow"
+        if "assertion" in s or "assert " in s:
+            return "assertion"
+        if "abort" in s:
+            return "abort_no_sanitizer"
+        if "floating point exception" in s or "fpe" in s:
+            return "fpe"
         # Signal-based categorization as fallback
         if returncode == 139:  # SIGSEGV
             return "signal_segv"
@@ -179,17 +244,106 @@ class CrashHandler:
 
         return f"exit_code_{returncode}"
 
-    def handle_crash(self, test_input: TestInput, observation: ExecutionResult):
-        """Categorize crash input and save it."""
-        category: str = self._categorize_crash(observation)
+    def _make_fingerprint(self, category: str, observation, test_input) -> str:
+        """
+        Build a dedupe fingerprint from category and normalized sanitizer signature.
+        This ensures bugs with different addresses/line numbers are recognized as same.
+        """
+        stderr = getattr(observation, "stderr", "") or ""
+        normalized_sig = self._normalize_sanitizer_output(stderr)
 
-        # Update count for this category
+        # Hash only the category and normalized signature
+        h = hashlib.sha1()
+        h.update(category.encode("utf8"))
+        h.update(b"|")
+        h.update(normalized_sig.encode("utf8", "ignore"))
+
+        return h.hexdigest()
+
+    def _next_index_for_category(self, category_dir: Path) -> int:
+        """Return next index (1-based) for files in category directory."""
+        if not category_dir.exists():
+            return 1
+        max_idx = 0
+        for p in category_dir.iterdir():
+            name = p.name
+            try:
+                idx = int(name.lstrip("0") or "0")
+                if idx > max_idx:
+                    max_idx = idx
+            except Exception:
+                continue
+        return max_idx + 1
+
+    def handle_crash(self, test_input, observation) -> (bool, str):
+        """
+        Categorize crash input, deduplicate, and save metadata and artifacts.
+        Returns True if this is a new crash that was saved, False if duplicate/capped.
+        """
+        try:
+            category = self._categorize_crash(observation)
+        except Exception:
+            category = "uncategorized"
+
+        # Build fingerprint for dedupe
+        try:
+            fingerprint = self._make_fingerprint(category, observation, test_input)
+        except Exception:
+            fingerprint= None
+            print("Failed to build fingerprint")
+
+        # If we've seen this fingerprint, skip saving duplicates (but still update counts)
+        if fingerprint and fingerprint in self.seen_fingerprints:
+            self.crash_counts[category] = self.crash_counts.get(category, 0) + 1
+            return False, category  # Duplicate
+
+        # Respect per-category cap
         self.crash_counts[category] = self.crash_counts.get(category, 0) + 1
-
-        # simple logic to limit crashes per category
         if self.crash_counts[category] > self.max_errors_per_category:
-            return
+            return False, category  # At cap
 
-        filename = f"{category}_{self.crash_counts[category]}.cnf"
-        crash_file = self.crash_dir / filename
-        crash_file.write_text(test_input.content)
+        # Mark fingerprint as seen
+        self.seen_fingerprints.add(fingerprint)
+
+        # Prepare category directory and index
+        category_dir = self.crash_dir / category
+        category_dir.mkdir(parents=True, exist_ok=True)
+        idx = self._next_index_for_category(category_dir)
+        idx_str = f"{idx:04d}"
+        crash_base = category_dir / idx_str
+        crash_base.mkdir(parents=True, exist_ok=True)
+
+        # Filenames
+        cnf_path = crash_base / f"{idx_str}.cnf"
+        stdout_path = crash_base / f"{idx_str}.stdout.txt"
+        stderr_path = crash_base / f"{idx_str}.stderr.txt"
+        meta_path = crash_base / f"{idx_str}.meta.json"
+
+        # Metadata
+        meta = {
+            "category": category,
+            "fingerprint": fingerprint,
+            "returncode": getattr(observation, "returncode", None),
+            "timeout": getattr(observation, "timeout", False),
+            "mutation_strategy": getattr(test_input, "mutation_strategy", None),
+            "timestamp_utc": datetime.utcnow().isoformat() + "Z",
+            "coverage_count": len(getattr(observation, "coverage", []) or []),
+            "coverage_lines": sorted(list(getattr(observation, "coverage", []) or [])),
+            "input_sha1": hashlib.sha1((getattr(test_input, "content", "") or "").encode("utf8", "ignore")).hexdigest(),
+            "normalized_signature": self._normalize_sanitizer_output(getattr(observation, "stderr", "") or "")[:500],
+            "stderr_snippet": (getattr(observation, "stderr", "") or "").splitlines()[:10],
+            "stdout_snippet": (getattr(observation, "stdout", "") or "").splitlines()[:10],
+        }
+
+        # Write artifacts
+        try:
+            content = getattr(test_input, "content", "") or ""
+            cnf_path.write_text(content)
+            stdout_path.write_text(getattr(observation, "stdout", ""))
+            stderr_path.write_text(getattr(observation, "stderr", ""))
+            meta_path.write_text(json.dumps(meta, indent=2))
+            print(f"[CrashHandler] ✓ Saved NEW crash {category}/{idx_str} (fingerprint {fingerprint[:8]}).")
+            return True, category  # New crash saved
+        except Exception as e:
+            print(f"[CrashHandler] Failed to save crash artifacts for category={category}: {e}")
+            return False, category
