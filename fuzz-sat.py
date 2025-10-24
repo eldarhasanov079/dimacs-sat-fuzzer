@@ -14,9 +14,8 @@ from crash_handler import CrashHandler
 from models import ExecutionResult, MutationStrategy, TestInput
 
 INPUT_TIMEOUT = 2
-
-# from eldar_strategy import EldarStrategy
 from sabir_strategy import SabirStrategy
+from eldar_strategy import EldarStrategy
 
 strategy = SabirStrategy
 
@@ -161,6 +160,9 @@ class SimpleFuzzer:
 
     def fuzz_loop(self):
         while not self.terminate:
+            if self.iteration == 5000:
+                print("Switching to EldarStrategy...")
+                self.mutator = EldarStrategy(self.rng)
             self.iteration += 1
 
             parent = self._choose()
