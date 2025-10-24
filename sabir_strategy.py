@@ -1,4 +1,5 @@
 import random
+import re
 from typing import List, Tuple
 
 from models import MutationStrategy
@@ -124,7 +125,6 @@ class SabirStrategy(MutationStrategy):
             "remove_terminators",
             "insert_extra_clause_without_header",
             "shuffle_some_clauses",
-            # --- New Strategies ---
             "delete_header",
             "move_header_late",
             "corrupt_header_values",
@@ -132,7 +132,7 @@ class SabirStrategy(MutationStrategy):
             "join_clauses_oneline",
             "comment_out_clause",
         ]
-        strat = random.choice(strategies)
+        strat = self.rng.choice(strategies)
 
         if strat == "delete_line_without_header_update" and len(lines) > 1:
             # Avoid deleting header
@@ -343,21 +343,431 @@ class SabirStrategy(MutationStrategy):
         mutated = b.decode("utf-8", errors="ignore")
         return mutated, f"random:{strat}"
 
+    def _mutate_grammar(self, comments: List[str], num_vars: int, clauses: List[List[int]]) -> Tuple[str, str]:
+        strategies = [
+            "flip_literal", "add_clause", "duplicate_clause",
+            "delete_literal", "add_literal", "negate_clause",
+            "increase_vars", "merge_clauses", "split_clause", "shuffle_clauses",
+            "multi_mutation",
+            "add_tautological_clause",  # Add (x or -x)
+            "add_empty_clause",  # Add an empty clause (makes formula UNSAT)
+            "swap_literals_in_clause",  # Swap (1 2 3) -> (1 3 2)
+             "boundary_values" # Heavy mutation: 1->101, 2->5, etc.
+        ]
+        strat = self.rng.choice(strategies)
+
+        clauses_c = [c.copy() for c in clauses]
+        new_num_vars = num_vars
+        if strat == "boundary_values":
+            return self._mutate_grammar_boundary_values(comments, num_vars, clauses)
+        if strat == "flip_literal" and clauses_c:
+            ci = random.randrange(len(clauses_c))
+            if clauses_c[ci]:
+                li = random.randrange(len(clauses_c[ci]))
+                clauses_c[ci][li] = -clauses_c[ci][li]
+
+        elif strat == "delete_literal" and clauses_c:
+            ci = random.randrange(len(clauses_c))
+            if len(clauses_c[ci]) > 1:
+                del clauses_c[ci][random.randrange(len(clauses_c[ci]))]
+
+        elif strat == "add_literal" and clauses_c:
+            ci = random.randrange(len(clauses_c))
+            var = random.randint(1, max(1, num_vars))
+            sign = random.choice([-1, 1])
+            clauses_c[ci].append(sign * var)
+
+        elif strat == "add_clause":
+            num_lits = random.randint(1, min(6, max(1, num_vars)))
+            c = []
+            for _ in range(num_lits):
+                v = random.randint(1, max(1, num_vars))
+                c.append(random.choice([-1, 1]) * v)
+            clauses_c.append(c)
+
+        elif strat == "duplicate_clause" and clauses_c:
+            clauses_c.append(clauses_c[random.randrange(len(clauses_c))].copy())
+
+        elif strat == "negate_clause" and clauses_c:
+            ci = random.randrange(len(clauses_c))
+            clauses_c[ci] = [-l for l in clauses_c[ci]]
+
+
+        elif strat == "increase_vars":
+            # Add new variables
+            increase = self.rng.randint(1, 100)
+            new_num_vars = min(num_vars + increase, 999999999)
+            if clauses and new_num_vars > num_vars:
+                new_var = self.rng.randint(num_vars + 1, new_num_vars)
+                ci = self.rng.randrange(len(clauses))
+                clauses[ci].append(self.rng.choice([-1, 1]) * new_var)
+
+        elif strat == "merge_clauses" and len(clauses_c) >= 2:
+            a, b = random.sample(range(len(clauses_c)), 2)
+            merged = clauses_c[a] + clauses_c[b]
+            clauses_c[a] = merged
+            del clauses_c[b]
+
+        elif strat == "split_clause" and clauses_c:
+            ci = random.randrange(len(clauses_c))
+            c = clauses_c[ci]
+            if len(c) >= 2:
+                sp = random.randint(1, len(c) - 1)
+                part1 = c[:sp]
+                part2 = c[sp:]
+                clauses_c[ci] = part1
+                clauses_c.append(part2)
+
+        elif strat == "shuffle_clauses":
+            random.shuffle(clauses_c)
+
+        # --- NEW: Add a tautological clause (e.g., 1 -1 0) ---
+        elif strat == "add_tautological_clause":
+            var = random.randint(1, max(1, num_vars))
+            clauses_c.append([var, -var])
+
+        # --- NEW: Add an empty clause (e.g., 0) ---
+        elif strat == "add_empty_clause":
+            clauses_c.append([])  # _build_cnf should format this as "0"
+
+        # --- NEW: Swap two literals in a random clause ---
+        elif strat == "swap_literals_in_clause" and clauses_c:
+            ci = random.randrange(len(clauses_c))
+            c = clauses_c[ci]
+            if len(c) >= 2:
+                i, j = random.sample(range(len(c)), 2)
+                c[i], c[j] = c[j], c[i]
+
+        elif strat == "multi_mutation":
+            ops = [
+                "flip_literal", "add_literal", "delete_literal", "negate_clause",
+                "swap_literals_in_clause", "split_clause"
+            ]
+            times = random.randint(2, 5)
+            for _ in range(times):
+                op = random.choice(ops)
+                if op == "flip_literal" and clauses_c:
+                    ci = random.randrange(len(clauses_c))
+                    if clauses_c[ci]:
+                        li = random.randrange(len(clauses_c[ci]))
+                        clauses_c[ci][li] = -clauses_c[ci][li]
+                elif op == "add_literal" and clauses_c:
+                    ci = random.randrange(len(clauses_c))
+                    clauses_c[ci].append(random.choice([-1, 1]) * random.randint(1, max(1, num_vars)))
+                elif op == "delete_literal" and clauses_c:
+                    ci = random.randrange(len(clauses_c))
+                    if len(clauses_c[ci]) > 1:
+                        del clauses_c[ci][random.randrange(len(clauses_c[ci]))]
+                elif op == "negate_clause" and clauses_c:
+                    ci = random.randrange(len(clauses_c))
+                    clauses_c[ci] = [-l for l in clauses_c[ci]]
+                elif op == "swap_literals_in_clause" and clauses_c:
+                    ci = random.randrange(len(clauses_c))
+                    c = clauses_c[ci]
+                    if len(c) >= 2:
+                        i, j = random.sample(range(len(c)), 2)
+                        c[i], c[j] = c[j], c[i]
+                elif op == "split_clause" and clauses_c:
+                    ci = random.randrange(len(clauses_c))
+                    c = clauses_c[ci]
+                    if len(c) >= 2:
+                        sp = random.randint(1, len(c) - 1)
+                        clauses_c[ci] = c[:sp]
+                        clauses_c.append(c[sp:])
+
+        mutated = self._build_cnf(comments, new_num_vars, clauses_c)
+        return mutated, f"grammar:{strat}"
+
+    def _mutate_grammar_boundary_values(self, comments: List[str], num_vars: int, clauses: List[List[int]]) -> Tuple[
+        str, str]:
+        """
+        Generate grammar-aware CNF with interesting boundary values that often trigger bugs.
+        Uses values like INT_MAX, UINT_MAX, LONG_MAX, 0, -1, 1 as both literals and structural sizes.
+        """
+        # Interesting boundary values for 32-bit and 64-bit systems
+        INTERESTING_VALUES = [
+            0,  # Zero
+            1,  # One
+            -1,  # Negative one
+            2,  # Small positive
+            -2,  # Small negative
+            127,  # SCHAR_MAX
+            128,  # SCHAR_MAX + 1
+            -128,  # SCHAR_MIN
+            -129,  # SCHAR_MIN - 1
+            255,  # UCHAR_MAX
+            256,  # UCHAR_MAX + 1
+            32767,  # SHRT_MAX (16-bit)
+            32768,  # SHRT_MAX + 1
+            -32768,  # SHRT_MIN
+            -32769,  # SHRT_MIN - 1
+            65535,  # USHRT_MAX
+            65536,  # USHRT_MAX + 1
+            2147483647,  # INT_MAX (32-bit)
+            2147483648,  # INT_MAX + 1 (overflows to negative in 32-bit)
+            -2147483648,  # INT_MIN (32-bit)
+            -2147483649,  # INT_MIN - 1
+            4294967295,  # UINT_MAX (32-bit)
+            4294967296,  # UINT_MAX + 1
+            9223372036854775807,  # LONG_MAX (64-bit)
+            -9223372036854775808,  # LONG_MIN (64-bit)
+            # Powers of 2 (common overflow boundaries)
+            1024, 2048, 4096, 8192, 16384,
+            # Near max var limit
+            999999999,  # Near our MAX_VAR_LIMIT
+            999999998,
+            # Common off-by-one values
+            10, 100, 1000, 10000, 100000,
+        ]
+
+        strategies = [
+            "boundary_literals_only",
+            "boundary_num_vars",
+            "boundary_num_clauses",
+            "mixed_boundary_extreme",
+            "large_file_boundary_vars",
+            "zero_and_negative_vars",
+            "max_everything",
+            "minimal_with_boundary",
+            "alternating_boundary_pattern",
+        ]
+
+        strat = self.rng.choice(strategies)
+        new_clauses = []
+        new_num_vars = num_vars
+
+        if strat == "boundary_literals_only":
+            # Use only interesting boundary values as literals
+            num_clauses = random.randint(1, 20)
+            for _ in range(num_clauses):
+                clause_len = random.randint(1, 5)
+                clause = []
+                for _ in range(clause_len):
+                    val = random.choice(INTERESTING_VALUES)
+                    # Make it a literal (positive or negative, but skip if val is 0)
+                    if val == 0:
+                        val = 1
+                    lit = val if random.random() > 0.5 else -val
+                    clause.append(lit)
+                new_clauses.append(clause)
+
+            # Set num_vars to max literal used
+            max_var = max((abs(lit) for clause in new_clauses for lit in clause), default=1)
+            new_num_vars = max_var
+
+        elif strat == "boundary_num_vars":
+            # Set num_vars to an interesting boundary value
+            new_num_vars = random.choice([v for v in INTERESTING_VALUES if v > 0])
+            new_num_vars = min(new_num_vars, 999999999)  # Respect our limit
+
+            # Generate clauses using variables up to this boundary
+            num_clauses = random.randint(1, 10)
+            for _ in range(num_clauses):
+                clause_len = random.randint(1, 4)
+                clause = []
+                for _ in range(clause_len):
+                    # Use vars near the boundary
+                    if random.random() < 0.5:
+                        var = random.randint(1, min(100, new_num_vars))
+                    else:
+                        var = random.randint(max(1, new_num_vars - 10), new_num_vars)
+                    clause.append(var * random.choice([-1, 1]))
+                new_clauses.append(clause)
+
+        elif strat == "boundary_num_clauses":
+            # Set number of clauses to an interesting boundary value
+            num_clauses_target = random.choice([v for v in INTERESTING_VALUES if 0 < v < 100000])
+            new_num_vars = random.randint(1, 100)
+
+            for _ in range(num_clauses_target):
+                clause_len = random.randint(1, 3)
+                clause = [random.randint(1, new_num_vars) * random.choice([-1, 1]) for _ in range(clause_len)]
+                new_clauses.append(clause)
+
+        elif strat == "mixed_boundary_extreme":
+            # Mix small and extremely large values in same clause
+            num_clauses = random.randint(3, 15)
+            extreme_vals = [1, -1, 2147483647, -2147483648, 999999999, -999999999]
+
+            for _ in range(num_clauses):
+                clause = []
+                # Mix extreme and normal values
+                clause.append(random.choice(extreme_vals))
+                clause.append(random.randint(1, 10) * random.choice([-1, 1]))
+                clause.append(random.choice(INTERESTING_VALUES[:10]))
+                new_clauses.append(clause)
+
+            max_var = max((abs(lit) for clause in new_clauses for lit in clause), default=1)
+            new_num_vars = max_var
+
+        elif strat == "large_file_boundary_vars":
+            # Create a large file with boundary values
+            # This tests parser buffer handling
+            new_num_vars = random.choice([65535, 2147483647, 999999999])
+            num_clauses = random.choice([1000, 10000, 65535])
+
+            for _ in range(num_clauses):
+                clause_len = random.randint(1, 3)
+                clause = []
+                for _ in range(clause_len):
+                    # Use both small and large vars
+                    if random.random() < 0.3:
+                        var = random.choice(INTERESTING_VALUES[:20])
+                    else:
+                        var = random.randint(1, min(1000, new_num_vars))
+                    if var <= 0:
+                        var = 1
+                    clause.append(var * random.choice([-1, 1]))
+                new_clauses.append(clause)
+
+        elif strat == "zero_and_negative_vars":
+            # Try to use 0 and negative numbers as variable indices (invalid!)
+            # This tests error handling
+            new_num_vars = random.choice([10, 100, 1000])
+            num_clauses = random.randint(5, 20)
+
+            for _ in range(num_clauses):
+                clause = []
+                for _ in range(random.randint(1, 4)):
+                    # Intentionally use problematic values
+                    if random.random() < 0.3:
+                        lit = random.choice([0, -0, 1, -1])
+                    else:
+                        lit = random.randint(-100, 100)
+                        if lit == 0:
+                            lit = 1
+                    clause.append(lit)
+                if clause:  # Ensure non-empty
+                    new_clauses.append(clause)
+
+        elif strat == "max_everything":
+            # Push everything to maximum safe values
+            new_num_vars = 999999999
+            num_clauses = random.choice([10000, 65535, 100000])
+
+            # Use literals near the max var range
+            for _ in range(num_clauses):
+                clause = []
+                for _ in range(random.randint(1, 5)):
+                    # Concentrate on high variable numbers
+                    var = random.randint(999999990, 999999999)
+                    clause.append(var * random.choice([-1, 1]))
+                new_clauses.append(clause)
+
+        elif strat == "minimal_with_boundary":
+            # Minimal structure but with boundary value literals
+            new_num_vars = random.choice(INTERESTING_VALUES[:15])
+            if new_num_vars <= 0:
+                new_num_vars = 1
+
+            # Just 1-3 clauses with interesting literals
+            for _ in range(random.randint(1, 3)):
+                clause = [random.choice(INTERESTING_VALUES[:20])]
+                if clause[0] == 0:
+                    clause[0] = 1
+                clause[0] = abs(clause[0]) * random.choice([-1, 1])
+                new_clauses.append(clause)
+
+        elif strat == "alternating_boundary_pattern":
+            # Create patterns with alternating boundary values
+            new_num_vars = 1000
+            num_clauses = 100
+
+            pattern_vals = [1, -1, 32767, -32768, 2147483647, -2147483648]
+            for i in range(num_clauses):
+                clause = []
+                for j in range(3):
+                    val = pattern_vals[(i + j) % len(pattern_vals)]
+                    if val == 0:
+                        val = 1
+                    clause.append(abs(val) * random.choice([-1, 1]))
+                new_clauses.append(clause)
+
+        # Ensure we have at least one valid clause
+        if not new_clauses:
+            new_clauses = [[1]]
+            new_num_vars = 1
+
+        # Build the CNF
+        mutated = self._build_cnf(comments, new_num_vars, new_clauses)
+        return mutated, f"grammar_boundary:{strat}"
+
+    def _check_cnf_grammar(self, cnf_text: str) -> bool:
+        """
+        Check if CNF text follows DIMACS grammar.
+        Returns True if syntactically valid, False otherwise.
+        """
+
+        lines = [l.strip() for l in cnf_text.strip().splitlines() if l.strip() and not l.startswith('c')]
+
+        # Find header line
+        header = None
+        for line in lines:
+            if line.startswith('p '):
+                header = line
+                break
+
+        if not header:
+            return False
+
+        # Parse header
+        m = re.match(r"p\s+cnf\s+(\d+)\s+(\d+)", header)
+        if not m:
+            return False
+
+        num_vars, num_clauses = int(m.group(1)), int(m.group(2))
+
+        # Collect clause lines (after header)
+        clause_lines = [l for l in lines if not l.startswith('p ')]
+        if not clause_lines:
+            return False
+
+        # Check each clause
+        valid_clause_count = 0
+        for cline in clause_lines:
+            parts = cline.split()
+            if not parts:
+                return False
+
+            # Must end with 0
+            if parts[-1] != '0':
+                return False
+
+            # All other parts must be integers
+            for p in parts[:-1]:
+                try:
+                    lit = int(p)
+                except ValueError:
+                    return False
+                if lit == 0:
+                    return False
+                if abs(lit) > num_vars:
+                    return False
+            valid_clause_count += 1
+
+        # Compare clause count to header
+        if valid_clause_count != num_clauses:
+            return False
+
+        return True
+
     def mutate(self, candidate_text: str, maybe_splice_text: str | None = None) -> str:
         """Main mutation entry point. Returns mutated CNF text."""
         # Choose mutation mode
-        print("mutating")
         comments, num_vars, clauses = self._parse_cnf(candidate_text)
         mode = self._choose_mode()
         self.mutation_mode_counts[mode] = self.mutation_mode_counts.get(mode, 0) + 1
 
-        # if mode == "grammar":
-        #     mutated_text, strat = self._mutate_grammar(comments, num_vars, clauses)
+        if mode == "grammar":
+            if not self._check_cnf_grammar(candidate_text):
+                mode= "semi"
+            else:
+                comments, num_vars, clauses = self._parse_cnf(candidate_text)
+                mutated_text, strat = self._mutate_grammar(comments, num_vars, clauses)
         if mode == "semi":
             mutated_text, strat = self._mutate_semi(candidate_text)
         else:
             mutated_text, strat = self._mutate_random(candidate_text)
-        print(f"Applied {mode} mutation: {strat}")
-        print("return text")
+
 
         return mutated_text
