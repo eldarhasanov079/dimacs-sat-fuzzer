@@ -25,7 +25,7 @@ class SimpleFuzzer:
     :sut_path: Path to the system under test (SUT) directory
     :seed_dir: Directory containing initial seed inputs
     :seed: Random seed for reproducibility
-    :corpus_size: Maximum size of the corpus; not the same as the 20 we keep for submission
+    :corpus_size: Maximum size of the in-memory corpus.
     """
 
     def __init__(
@@ -71,12 +71,16 @@ class SimpleFuzzer:
 
     def _initialize_corpus(self):
         for f in self.seed_dir.glob("*.cnf"):
+            if self.terminate:
+                break
             try:
                 content = f.read_text()
                 if not content:
                     continue
                 ti = TestInput(content)
                 result = self._eval(ti)
+                if self.terminate:
+                    break
                 if self._looks_like_crash(result):
                     self.crash_handler.handle_crash(ti, result)
 
@@ -205,7 +209,6 @@ class SimpleFuzzer:
                 f"  Stats: {total_crashes} crashes ({unique_types} types) | Coverage: {len(self.observations)} lines | Corpus: {len(self.corpus)}"
             )
 
-            # TODO Ask Eldar for clarification
             new_lines = [
                 line
                 for line in observation.coverage
@@ -291,10 +294,8 @@ class SimpleFuzzer:
             input_file = tmp.name
 
         try:
-            cmd = f"timeout -k 0.5 {INPUT_TIMEOUT} ./runsat.sh {input_file} && find . -name '*.c' -o -name '*.cc' | xargs gcov &>/dev/null"
-            # Store the running process so it can be killed on SIGTERM
             self.running_proc = subprocess.Popen(
-                ["bash", "-c", cmd],
+                ["./runsat.sh", input_file],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=False,
@@ -305,8 +306,12 @@ class SimpleFuzzer:
                 outs, errs = proc.communicate(timeout=INPUT_TIMEOUT + 1)
                 returncode = proc.returncode
             except subprocess.TimeoutExpired:
-                proc.kill()
-                outs, errs = proc.communicate()
+                proc.terminate()
+                try:
+                    outs, errs = proc.communicate(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    outs, errs = proc.communicate()
                 return ExecutionResult(-1, "", "TIMEOUT", True, set())
             finally:
                 self.running_proc = None
@@ -317,7 +322,8 @@ class SimpleFuzzer:
 
             stdout = outs.decode(errors="ignore") if outs else ""
             stderr = errs.decode(errors="ignore") if errs else ""
-            coverage = self._parse_coverage()  # Now cleans up after itself
+            self._run_gcov()
+            coverage = self._parse_coverage()
             return ExecutionResult(returncode, stdout, stderr, False, coverage)
 
         except Exception as e:
@@ -327,6 +333,28 @@ class SimpleFuzzer:
                 Path(input_file).unlink(missing_ok=True)
             except Exception:
                 pass
+
+    def _run_gcov(self) -> None:
+        """Generate gcov reports for source files in the target directory."""
+        sources = [
+            p.name
+            for pattern in ("*.c", "*.cc")
+            for p in self.sut_path.glob(pattern)
+        ]
+        if not sources:
+            return
+
+        try:
+            subprocess.run(
+                ["gcov", *sources],
+                cwd=str(self.sut_path),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except Exception:
+            pass
 
     def _parse_coverage(self) -> Set[str]:
         """Parse gcov coverage data."""

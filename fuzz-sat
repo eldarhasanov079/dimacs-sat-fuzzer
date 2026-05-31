@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Wrapper for fuzz_sat.py to match the required interface
+# Wrapper for fuzz-sat.py.
 
-# Usage: ./fuzz-sat /path/to/SUT /path/to/inputs mode seed
+# Usage: ./fuzz-sat /path/to/SUT /path/to/inputs seed
 
 echo "Fuzz-sat received arguments: $@"
 

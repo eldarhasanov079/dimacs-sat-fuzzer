@@ -17,7 +17,7 @@ class CrashHandler:
     """
 
     def __init__(self):
-        # separate metadata and crash inputs for testing, since LabTS complains about too many files
+        # Keep crash inputs separate from diagnostic metadata for easier triage.
         self.crash_metadata_dir = Path("crash-metadata")
         if self.crash_metadata_dir.exists():
             shutil.rmtree(self.crash_metadata_dir)
@@ -342,7 +342,7 @@ class CrashHandler:
         crash_base.mkdir(parents=True, exist_ok=True)
         cnf_path = crash_base / f"{idx_str}.cnf"
 
-        # Separate metadata and crash inputs for testing, since LabTS complains about too many files
+        # Store metadata separately from minimized reproducer inputs.
         metadata_category_dir = self.crash_metadata_dir / category
         metadata_category_dir.mkdir(parents=True, exist_ok=True)
         metadata_crash_base = metadata_category_dir / idx_str
